@@ -3,13 +3,12 @@ import './index.css'
 
 const WORKER_URL = import.meta.env.VITE_WORKER_URL || 'http://localhost:8787'
 
-// ── Speech utilities ──────────────────────────────────────────────────────────
+// ── Speech ────────────────────────────────────────────────────────────────────
 
-function speak(text) {
+function speak(text, onStart, onEnd) {
   if (!window.speechSynthesis) return
   window.speechSynthesis.cancel()
   const utt = new SpeechSynthesisUtterance(text)
-  // Prefer a deep male voice
   const voices = window.speechSynthesis.getVoices()
   const preferred = voices.find(v =>
     /daniel|google uk english male|alex|david/i.test(v.name)
@@ -18,10 +17,35 @@ function speak(text) {
   utt.rate = 0.95
   utt.pitch = 0.85
   utt.volume = 1
+  utt.onstart = onStart
+  utt.onend = onEnd
+  utt.onerror = onEnd
   window.speechSynthesis.speak(utt)
 }
 
-// ── Components ────────────────────────────────────────────────────────────────
+// ── Jarvis Orb ────────────────────────────────────────────────────────────────
+
+function JarvisOrb({ speaking, listening }) {
+  const state = speaking ? 'speaking' : listening ? 'listening' : 'idle'
+  const label = speaking ? 'TRANSMITTING' : listening ? 'LISTENING' : 'STANDBY'
+
+  return (
+    <div className="orb-section">
+      <div className={`orb-container orb-${state}`}>
+        <div className="orb-arc" />
+        <div className="orb-arc-inner" />
+        <div className="orb-ring orb-ring-1" />
+        <div className="orb-ring orb-ring-2" />
+        <div className="orb-ring orb-ring-3" />
+        <div className="orb-ring orb-ring-4" />
+        <div className="orb-core" />
+      </div>
+      <div className={`orb-status orb-${state}`}>{label}</div>
+    </div>
+  )
+}
+
+// ── Mic Button ────────────────────────────────────────────────────────────────
 
 function MicButton({ listening, onClick, disabled }) {
   return (
@@ -29,18 +53,17 @@ function MicButton({ listening, onClick, disabled }) {
       onPointerDown={onClick}
       disabled={disabled}
       style={{
-        width: 72, height: 72, borderRadius: '50%',
-        border: listening ? '2px solid var(--accent)' : '2px solid var(--border)',
-        background: listening ? 'var(--accent-glow)' : 'var(--surface)',
-        color: listening ? 'var(--accent)' : 'var(--text-muted)',
+        width: 52, height: 52, borderRadius: '50%', flexShrink: 0,
+        border: listening ? '1px solid #00ffaa' : '1px solid var(--border)',
+        background: listening ? 'rgba(0,255,170,0.08)' : 'var(--surface2)',
+        color: listening ? '#00ffaa' : 'var(--text-muted)',
         cursor: disabled ? 'default' : 'pointer',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         transition: 'all 0.2s',
-        boxShadow: listening ? '0 0 24px var(--accent-glow)' : 'none',
-        flexShrink: 0,
+        boxShadow: listening ? '0 0 16px rgba(0,255,170,0.35)' : 'none',
       }}
     >
-      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/>
         <path d="M19 10v2a7 7 0 01-14 0v-2"/>
         <line x1="12" y1="19" x2="12" y2="23"/>
@@ -50,26 +73,29 @@ function MicButton({ listening, onClick, disabled }) {
   )
 }
 
+// ── Message ───────────────────────────────────────────────────────────────────
+
 function Message({ msg }) {
   const isAtlas = msg.role === 'assistant'
   return (
     <div style={{
-      display: 'flex', gap: 12, padding: '16px 0',
+      display: 'flex', gap: 10, padding: '12px 0',
       flexDirection: isAtlas ? 'row' : 'row-reverse',
-      borderBottom: '1px solid var(--border)',
+      borderBottom: '1px solid rgba(0,229,255,0.06)',
     }}>
       <div style={{
-        width: 32, height: 32, borderRadius: '50%', flexShrink: 0,
-        background: isAtlas ? 'var(--accent)' : 'var(--surface2)',
-        border: '1px solid var(--border)',
+        width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
+        background: isAtlas ? 'rgba(0,229,255,0.12)' : 'rgba(255,255,255,0.05)',
+        border: isAtlas ? '1px solid rgba(0,229,255,0.4)' : '1px solid rgba(255,255,255,0.1)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        fontSize: 12, fontWeight: 600, color: isAtlas ? '#fff' : 'var(--text-muted)',
-        letterSpacing: 0.5,
+        fontSize: 10, fontWeight: 700, letterSpacing: 0.5,
+        color: isAtlas ? 'var(--accent)' : 'var(--text-muted)',
       }}>
-        {isAtlas ? 'A' : 'J'}
+        {isAtlas ? 'A' : 'U'}
       </div>
       <div style={{
-        flex: 1, fontSize: 15, lineHeight: 1.6, color: 'var(--text)',
+        flex: 1, fontSize: 14, lineHeight: 1.65,
+        color: isAtlas ? 'var(--text)' : 'rgba(150,200,255,0.75)',
         textAlign: isAtlas ? 'left' : 'right',
         whiteSpace: 'pre-wrap', wordBreak: 'break-word',
       }}>
@@ -79,19 +105,21 @@ function Message({ msg }) {
   )
 }
 
+// ── Typing Indicator ──────────────────────────────────────────────────────────
+
 function TypingIndicator() {
   return (
-    <div style={{ display: 'flex', gap: 12, padding: '16px 0', alignItems: 'center' }}>
+    <div style={{ display: 'flex', gap: 10, padding: '12px 0', alignItems: 'center' }}>
       <div style={{
-        width: 32, height: 32, borderRadius: '50%', flexShrink: 0,
-        background: 'var(--accent)', display: 'flex', alignItems: 'center',
-        justifyContent: 'center', fontSize: 12, fontWeight: 600, color: '#fff',
+        width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
+        background: 'rgba(0,229,255,0.12)', border: '1px solid rgba(0,229,255,0.4)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        fontSize: 10, fontWeight: 700, color: 'var(--accent)',
       }}>A</div>
-      <div style={{ display: 'flex', gap: 5, alignItems: 'center', height: 20 }}>
+      <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
         {[0, 1, 2].map(i => (
           <div key={i} style={{
-            width: 6, height: 6, borderRadius: '50%', background: 'var(--accent)',
-            opacity: 0.6,
+            width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)',
             animation: `pulse 1.2s ease-in-out ${i * 0.2}s infinite`,
           }} />
         ))}
@@ -100,7 +128,7 @@ function TypingIndicator() {
   )
 }
 
-// ── Main App ──────────────────────────────────────────────────────────────────
+// ── App ───────────────────────────────────────────────────────────────────────
 
 export default function App() {
   const [messages, setMessages] = useState([
@@ -109,6 +137,7 @@ export default function App() {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [listening, setListening] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
   const [voiceEnabled, setVoiceEnabled] = useState(true)
   const [error, setError] = useState(null)
 
@@ -116,12 +145,10 @@ export default function App() {
   const inputRef = useRef(null)
   const recognitionRef = useRef(null)
 
-  // Auto-scroll
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, loading])
 
-  // Load voices on mount
   useEffect(() => {
     if (window.speechSynthesis) {
       window.speechSynthesis.getVoices()
@@ -151,11 +178,12 @@ export default function App() {
 
       if (!res.ok) throw new Error(`Worker error ${res.status}`)
       const { reply } = await res.json()
+      setMessages(prev => [...prev, { role: 'assistant', content: reply }])
 
-      const assistantMsg = { role: 'assistant', content: reply }
-      setMessages(prev => [...prev, assistantMsg])
-      if (voiceEnabled) speak(reply)
-    } catch (err) {
+      if (voiceEnabled) {
+        speak(reply, () => setSpeaking(true), () => setSpeaking(false))
+      }
+    } catch {
       setError('Could not reach Atlas. Check the worker is running.')
     } finally {
       setLoading(false)
@@ -181,10 +209,7 @@ export default function App() {
     rec.onstart = () => setListening(true)
     rec.onend = () => setListening(false)
     rec.onerror = () => setListening(false)
-    rec.onresult = e => {
-      const transcript = e.results[0][0].transcript
-      sendMessage(transcript)
-    }
+    rec.onresult = e => sendMessage(e.results[0][0].transcript)
     rec.start()
   }, [listening, sendMessage])
 
@@ -194,52 +219,62 @@ export default function App() {
 
   return (
     <>
-      <style>{`
-        @keyframes pulse {
-          0%, 80%, 100% { transform: scale(0.8); opacity: 0.4; }
-          40% { transform: scale(1.2); opacity: 1; }
-        }
-      `}</style>
-
       {/* Header */}
-      <div style={{
-        padding: '16px 20px', borderBottom: '1px solid var(--border)',
+      <div className="hud-panel" style={{
+        padding: '14px 20px',
+        borderBottom: '1px solid var(--border)',
+        background: 'var(--surface)',
+        flexShrink: 0,
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        background: 'var(--surface)', flexShrink: 0,
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{
-            width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)',
-            boxShadow: '0 0 8px var(--accent)',
+            width: 7, height: 7, borderRadius: '50%',
+            background: 'var(--accent)',
+            boxShadow: '0 0 10px var(--accent)',
           }} />
-          <span style={{ fontWeight: 600, fontSize: 15, letterSpacing: 2, textTransform: 'uppercase', color: 'var(--text)' }}>
+          <span style={{
+            fontWeight: 700, fontSize: 13, letterSpacing: 5,
+            textTransform: 'uppercase', color: 'var(--accent)',
+            textShadow: '0 0 12px rgba(0,229,255,0.5)',
+          }}>
             Atlas
           </span>
         </div>
         <button
-          onClick={() => { setVoiceEnabled(v => !v); window.speechSynthesis?.cancel() }}
+          onClick={() => {
+            setVoiceEnabled(v => !v)
+            window.speechSynthesis?.cancel()
+            setSpeaking(false)
+          }}
           style={{
-            background: 'transparent', border: '1px solid var(--border)',
-            borderRadius: 6, padding: '5px 12px', color: voiceEnabled ? 'var(--accent)' : 'var(--text-muted)',
-            fontSize: 12, cursor: 'pointer', letterSpacing: 0.5,
+            background: 'transparent',
+            border: '1px solid var(--border)',
+            borderRadius: 4, padding: '4px 10px',
+            color: voiceEnabled ? 'var(--accent)' : 'var(--text-muted)',
+            fontSize: 11, cursor: 'pointer', letterSpacing: 1,
+            textTransform: 'uppercase',
           }}
         >
-          {voiceEnabled ? '🔊 Voice on' : '🔇 Voice off'}
+          {voiceEnabled ? 'Voice On' : 'Voice Off'}
         </button>
       </div>
+
+      {/* Jarvis Orb */}
+      <JarvisOrb speaking={speaking} listening={listening} />
 
       {/* Messages */}
       <div style={{
         flex: 1, overflowY: 'auto', padding: '0 20px',
-        display: 'flex', flexDirection: 'column',
+        borderTop: '1px solid var(--border)',
       }}>
         {messages.map((m, i) => <Message key={i} msg={m} />)}
         {loading && <TypingIndicator />}
         {error && (
           <div style={{
-            margin: '12px 0', padding: '10px 14px', borderRadius: 6,
-            background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
-            color: '#ef4444', fontSize: 13,
+            margin: '10px 0', padding: '9px 13px', borderRadius: 4,
+            background: 'rgba(255,61,110,0.08)', border: '1px solid rgba(255,61,110,0.3)',
+            color: '#ff3d6e', fontSize: 12, letterSpacing: 0.5,
           }}>{error}</div>
         )}
         <div ref={bottomRef} />
@@ -247,10 +282,10 @@ export default function App() {
 
       {/* Input bar */}
       <div style={{
-        padding: '16px 20px', borderTop: '1px solid var(--border)',
+        padding: '14px 20px', borderTop: '1px solid var(--border)',
         background: 'var(--surface)', flexShrink: 0,
-        display: 'flex', gap: 12, alignItems: 'flex-end',
-        paddingBottom: 'max(16px, env(safe-area-inset-bottom))',
+        display: 'flex', gap: 10, alignItems: 'flex-end',
+        paddingBottom: 'max(14px, env(safe-area-inset-bottom))',
       }}>
         <MicButton listening={listening} onClick={toggleListen} disabled={loading} />
         <textarea
@@ -261,10 +296,13 @@ export default function App() {
           placeholder="Ask Atlas anything…"
           rows={1}
           style={{
-            flex: 1, background: 'var(--surface2)', border: '1px solid var(--border)',
-            borderRadius: 12, padding: '12px 16px', color: 'var(--text)',
-            fontSize: 15, fontFamily: 'inherit', resize: 'none', outline: 'none',
-            lineHeight: 1.5, maxHeight: 120, overflowY: 'auto',
+            flex: 1,
+            background: 'var(--surface2)',
+            border: '1px solid var(--border)',
+            borderRadius: 6, padding: '11px 14px',
+            color: 'var(--text)', fontSize: 14,
+            fontFamily: 'inherit', resize: 'none', outline: 'none',
+            lineHeight: 1.5, maxHeight: 110, overflowY: 'auto',
           }}
         />
         <button
@@ -272,15 +310,19 @@ export default function App() {
           disabled={!input.trim() || loading}
           style={{
             width: 44, height: 44, borderRadius: '50%', border: 'none',
-            background: input.trim() && !loading ? 'var(--accent)' : 'var(--surface2)',
+            background: input.trim() && !loading
+              ? 'linear-gradient(135deg, #00aaff, #0044cc)'
+              : 'var(--surface2)',
             color: input.trim() && !loading ? '#fff' : 'var(--text-muted)',
             cursor: input.trim() && !loading ? 'pointer' : 'default',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             flexShrink: 0, transition: 'all 0.15s',
+            boxShadow: input.trim() && !loading ? '0 0 14px rgba(0,170,255,0.4)' : 'none',
           }}
         >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <line x1="12" y1="19" x2="12" y2="5"/>
+            <polyline points="5 12 12 5 19 12"/>
           </svg>
         </button>
       </div>
