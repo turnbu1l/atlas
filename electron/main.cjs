@@ -47,6 +47,7 @@ function getVoiceId() {
 
 // ── Memory (local JSON file) ─────────────────────────────────────────────────
 const MEMORY_FILE = path.join(app.getPath('userData'), 'atlas-memory.json')
+const VAULT = path.join(app.getPath('home'), 'Documents', 'Claude')
 
 function getMemories() {
   try { return JSON.parse(fs.readFileSync(MEMORY_FILE, 'utf8')) }
@@ -224,6 +225,38 @@ const TOOLS = [
     },
   },
   {
+    name: 'obsidian_read',
+    description: 'Read a note from the Obsidian vault by relative path.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative path to the note e.g. "NWS/NWS Workshop.md"' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'obsidian_search',
+    description: 'Search across all notes in the Obsidian vault for a keyword or phrase. Returns matching excerpts.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Text to search for' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'obsidian_list',
+    description: 'List files and folders in the Obsidian vault or a subfolder.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        folder: { type: 'string', description: 'Subfolder to list (optional, defaults to vault root)' },
+      },
+    },
+  },
+  {
     name: 'supabase_query',
     description: 'Query the NWS Supabase database. Use to look up jobs, customers, vehicles, diagnostic reports, and any other NWS data.',
     input_schema: {
@@ -235,6 +268,17 @@ const TOOLS = [
         limit: { type: 'number', description: 'Max rows to return (default: 20)' },
       },
       required: ['table'],
+    },
+  },
+  {
+    name: 'radar_planes',
+    description: "Show a live radar of aircraft overhead. Call when the user asks about planes or aircraft. Uses their saved home or work location.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        location: { type: 'string', enum: ['home', 'work'], description: 'Which saved location to use (default: home)' },
+      },
+      required: [],
     },
   },
 ]
@@ -379,6 +423,60 @@ async function executeTool(name, input) {
     return { type: 'screenshot', title, screenshot: buf.toString('base64'), url: page.url() }
   }
 
+  if (name === 'obsidian_read') {
+    const notePath = path.resolve(VAULT, input.path)
+    if (!notePath.startsWith(VAULT)) return { type: 'text', content: 'Access denied.' }
+    try {
+      const content = fs.readFileSync(notePath, 'utf8')
+      return { type: 'text', content: content.slice(0, 8000) }
+    } catch {
+      return { type: 'text', content: `Note not found: ${input.path}` }
+    }
+  }
+
+  if (name === 'obsidian_search') {
+    const results = []
+    const q = input.query.toLowerCase()
+    function searchDir(dir) {
+      let entries
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const entry of entries) {
+        const fullPath = path.join(dir, entry.name)
+        if (entry.isDirectory()) { searchDir(fullPath); continue }
+        if (!entry.name.endsWith('.md')) continue
+        try {
+          const content = fs.readFileSync(fullPath, 'utf8')
+          const idx = content.toLowerCase().indexOf(q)
+          if (idx !== -1) {
+            const snippet = content.slice(Math.max(0, idx - 100), idx + 300).replace(/\n+/g, ' ').trim()
+            results.push(`[${path.relative(VAULT, fullPath)}]\n...${snippet}...`)
+          }
+        } catch {}
+      }
+    }
+    searchDir(VAULT)
+    if (!results.length) return { type: 'text', content: `No notes found matching "${input.query}"` }
+    return { type: 'text', content: results.slice(0, 15).join('\n\n') }
+  }
+
+  if (name === 'obsidian_list') {
+    const dir = input.folder ? path.resolve(VAULT, input.folder) : VAULT
+    if (!dir.startsWith(VAULT)) return { type: 'text', content: 'Access denied.' }
+    function listDir(d, indent = '') {
+      const lines = []
+      let entries
+      try { entries = fs.readdirSync(d, { withFileTypes: true }) } catch { return lines }
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue
+        lines.push(`${indent}${entry.isDirectory() ? '[dir]' : '[note]'} ${entry.name}`)
+        if (entry.isDirectory()) lines.push(...listDir(path.join(d, entry.name), indent + '  '))
+      }
+      return lines
+    }
+    const lines = listDir(dir)
+    return { type: 'text', content: lines.join('\n') || 'Empty.' }
+  }
+
   if (name === 'supabase_query') {
     const url = process.env.SUPABASE_URL
     const key = process.env.SUPABASE_KEY
@@ -397,6 +495,39 @@ async function executeTool(name, input) {
     if (!resp.ok) return { type: 'text', content: `Supabase error: ${resp.status} ${await resp.text()}` }
     const data = await resp.json()
     return { type: 'text', content: JSON.stringify(data, null, 2).slice(0, 8000) }
+  }
+
+  if (name === 'radar_planes') {
+    const LOCATIONS = {
+      home: { lat: 52.7078, lon: -2.7541, label: 'Shrewsbury' },
+      work: { lat: 52.9693, lon: -2.6840, label: 'Whitchurch' },
+    }
+    const locationKey = input.location || 'home'
+    const loc = LOCATIONS[locationKey] || LOCATIONS.home
+    const { lat, lon } = loc
+    try {
+      const skyRes = await fetch(
+        `https://opensky-network.org/api/states/all?lamin=${lat - 0.9}&lomin=${lon - 1.2}&lamax=${lat + 0.9}&lomax=${lon + 1.2}`
+      )
+      if (!skyRes.ok) throw new Error(`OpenSky ${skyRes.status}`)
+      const skyJson = await skyRes.json()
+      const states = skyJson.states || []
+      // State vector: [0]=icao24 [1]=callsign [2]=country [5]=lon [6]=lat
+      // [7]=baro_alt(m) [8]=on_ground [9]=velocity(m/s) [10]=true_track(deg)
+      const aircraft = states
+        .filter(s => s[6] !== null && s[5] !== null && s[8] === false)
+        .map(s => ({
+          icao: s[0],
+          callsign: (s[1] || '').trim() || null,
+          lat: s[6], lon: s[5],
+          altFt: s[7] !== null ? Math.round(s[7] * 3.28084) : null,
+          speedKts: s[9] !== null ? Math.round(s[9] * 1.94384) : null,
+          heading: s[10] !== null ? Math.round(s[10]) : null,
+        }))
+      return { type: 'radar', userLat: lat, userLon: lon, aircraft, summary: `Found ${aircraft.length} aircraft overhead.` }
+    } catch (err) {
+      return { type: 'text', content: `Radar error: ${err.message}` }
+    }
   }
 
   return { type: 'text', content: 'Unknown tool' }
@@ -427,6 +558,9 @@ INTERACTIVE AUTOMATION (real visible browser, page stays open):
 
 DATABASE:
 - supabase_query: query the NWS database directly — use for jobs, customers, vehicles, diagnostics
+
+RADAR:
+- radar_planes: show a live radar of aircraft. Home = Shrewsbury, Work = Whitchurch. Pass location "home" or "work". Call when the user asks about planes overhead.
 
 When doing lookups, queries, or research (database queries, browsing, scraping): run ALL tool calls silently in the background first, then speak only the final answer. Never narrate what you're doing mid-task. Just fetch the data and report what you found in plain conversational sentences.
 
@@ -537,11 +671,12 @@ function startServer() {
       const memoryLines = Object.entries(memories).map(([k, v]) => `- ${k}: ${v}`).join('\n')
       const memoryBlock = memoryLines ? `\n\nWhat you remember about the user:\n${memoryLines}` : ''
 
-      const dynamicBlock = `Current date: ${dateStr}\nCurrent time: ${timeStr}${memoryBlock}`
+      const dynamicBlock = `Current date: ${dateStr}\nCurrent time: ${timeStr}\n\nRadar locations: home = Shrewsbury (52.7078, -2.7541), work = Whitchurch (52.9693, -2.6840). Always call radar_planes when asked about planes or aircraft.${memoryBlock}`
 
       let msgs = messages.map(m => ({ role: m.role, content: m.content }))
       let reply = ''
       let pendingScreenshot = null
+      let pendingRadar = null
 
       for (let i = 0; i < 10; i++) {
         const apiRes = await fetch('https://api.anthropic.com/v1/messages', {
@@ -553,7 +688,7 @@ function startServer() {
             'anthropic-beta': 'prompt-caching-2024-07-31',
           },
           body: JSON.stringify({
-            model: 'claude-sonnet-4-6',
+            model: 'claude-haiku-4-5-20251001',
             max_tokens: 1024,
             system: [
               { type: 'text', text: STATIC_SYSTEM, cache_control: { type: 'ephemeral' } },
@@ -596,6 +731,9 @@ function startServer() {
                         ]
                       : `Action "${block.name}" done. Page: "${result.title}" at ${result.url}.`,
                   })
+                } else if (result.type === 'radar') {
+                  pendingRadar = { userLat: result.userLat, userLon: result.userLon, aircraft: result.aircraft }
+                  results.push({ type: 'tool_result', tool_use_id: block.id, content: result.summary })
                 } else {
                   results.push({ type: 'tool_result', tool_use_id: block.id, content: result.content })
                 }
@@ -608,7 +746,7 @@ function startServer() {
         }
       }
 
-      res.json({ reply, screenshot: pendingScreenshot })
+      res.json({ reply, screenshot: pendingScreenshot, radar: pendingRadar })
     } catch (err) {
       res.status(500).json({ error: err.message })
     }
@@ -633,7 +771,7 @@ function createWindow() {
     },
     backgroundColor: '#05091a',
     title: 'Atlas',
-    icon: path.join(__dirname, '../public/favicon.svg'),
+    icon: path.join(__dirname, '../public/icon.png'),
   })
 
   mainWindow.setMenuBarVisibility(false)
